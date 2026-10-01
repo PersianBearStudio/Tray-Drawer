@@ -1,0 +1,8 @@
+{
+  "uuid": "tray-drawer@local",
+  "name": "Tray Drawer",
+  "description": "Windows-style collapsible drawer for AppIndicator tray icons. Moves icons provided by an existing AppIndicator/StatusNotifierItem host between the visible panel and a drawer.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.traydrawer",
+  "version": 1
+}
