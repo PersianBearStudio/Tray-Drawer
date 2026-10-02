@@ -116,6 +116,11 @@ Look for `Tray Drawer attached to N tray icon(s)`. If you instead see
 `No AppIndicator host found, so Tray Drawer stays inert`, no host is registering
 `appindicator-*` roles.
 
+Routine messages are logged at `debug` level, which GJS suppresses unless
+`G_MESSAGES_DEBUG=all` is set on the shell's environment. Only genuine problems
+are logged at `warn`. If you need the debug lines, export that variable before
+logging in.
+
 ## Using it
 
 Hover the `⌄` button in the panel to open the drawer (click also works).
@@ -128,10 +133,6 @@ Inside the menu:
 
 ## Behaviour notes
 
-- **Panel slots.** Original positions are captured when the host places icons
-  and after host layout changes, never during our own layout pass. Capturing
-  mid-pass would record the transient positions left behind as we move icons
-  out, and scramble the restore order.
 - **Host `tray-pos` changes.** Changing it makes the host re-insert its icons at
   index 1, pulling them out of the drawer. Tray Drawer re-applies its state on an
   idle callback so it runs after the host's per-icon handlers. Tray Drawer only
@@ -143,19 +144,52 @@ Inside the menu:
   from before the drawer is destroyed. Preferences survive, so re-enabling
   restores the drawer. This ordering matters: destroying the menu while icons
   are still inside it would destroy the host's widgets.
-- **Not implemented yet:** drag-and-drop, a preferences window, and a settings
-  UI for the delays.
 
-## Limitations
+## Known limitations
 
-- Only `appindicator-*` roles are managed. GNOME's own indicators (volume,
-  network, clock, quick settings) are untouched.
-- Reverted quirks (R4–R6 from the investigation) remain: opening a hidden icon's
-  menu no longer suppresses notification banners, and icons self-hiding via
-  `status == PASSIVE` keep doing so.
+Understood and accepted for now; none are being chased.
+
+- **Non-indicator entries appear in the toggle list.** The list is built from
+  every tracked `appindicator-*` role, including ones whose widget has no icon
+  worth moving. The store does not yet filter by SNI `Category`, or by whether
+  the host reported a usable icon.
+- **Moving icons means clicking a toggle.** There is no drag and drop.
+- **Clipboard Indicator is not detected.** It does not register as an
+  `appindicator-*` role, so the store never sees it.
+- **Opening a hidden icon's menu no longer suppresses notification banners.**
+  GNOME's `Panel._onMenuSet()` derives `boxAlignment` from which panel box holds
+  the indicator; outside those boxes it cannot tell, so `bannerBlocked` is never
+  set. Cosmetic only.
+- **Icons that self-hide via `status == PASSIVE` keep doing so.** That is the
+  host's behaviour and we deliberately do not override it.
+- **Identified by `Id`,** so two apps reporting the same `Id` would collide.
 - Depends on the host extension using the upstream role naming and
   `button.container`. Both forks on this machine do.
-- Identified by `Id`, so two apps reporting the same `Id` would collide.
+- Not started: preferences window, settings UI for the delays.
+
+## Design notes
+
+Three details worth knowing before changing anything here.
+
+**The drawer is not in `Main.panel.menuManager`.** That manager treats all panel
+menus as siblings and closes whichever was active when another opens
+(`PopupMenuManager._onMenuOpenState`, `js/ui/popupMenu.js`). An indicator's menu
+is therefore a continuation of the drawer rather than a competitor: it opens over
+the drawer and leaves it open. We hold our own grab with
+`Main.pushModal`/`popModal` and reimplement the click-outside and Escape handling
+that opting out cost us. The trade-off: an unrelated panel menu opening no longer
+closes the drawer, and `_onHoverChanged` covers that by closing on pointer-leave.
+
+**Panel slots are captured on scan, never during a layout pass.** Moving icons
+out of a box shifts the remaining ones down, so capturing mid-pass would record
+transient positions as homes and scramble the restore order. Capture happens in
+`scan()` and after a host `tray-pos` change.
+
+**Teardown order in `disable()` is load-bearing.** `store.restoreAll()` runs
+before `drawer.destroy()`, because destroying the menu while icons are still
+inside it destroys the host's widgets. `restoreAll()` deliberately emits no
+`changed` signal, or a `refresh()` would re-home icons into a row being torn
+down.
 
 ## Development
 

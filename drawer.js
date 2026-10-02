@@ -185,16 +185,6 @@ export class TrayDrawer extends Signals.EventEmitter {
         this._trackChildMenus(store);
         this._rebuildToggles(store);
         store.relayout();
-
-        this._logger.warn(
-            `DIAG refresh: tracked=${store.size} hidden=${store.hiddenCount} ` +
-            `rowChildren=${this._row.get_n_children()} ` +
-            `toggleItems=${this._toggleSection.box.get_n_children()} ` +
-            `menuNumItems=${this._menu.numMenuItems} menuIsEmpty=${this._menu.isEmpty()} ` +
-            `childMenus=${this._childMenus.size} grab=${this._grab} ` +
-            `inMenuManager=${Main.panel.menuManager._menus.includes(this._menu)} ` +
-            `buttonMapped=${this._button.mapped} ` +
-            `inStatusArea=${Main.panel.statusArea[this._uuid] === this._button}`);
     }
 
     destroy() {
@@ -286,8 +276,8 @@ export class TrayDrawer extends Signals.EventEmitter {
             // row. Cancelling here is what makes that path count as one
             // continuous interaction instead of a leave.
             this._cancelId('_closeId');
-            this._logger.warn(`DIAG childMenu open=${menu.isOpen} ` +
-                `id=${menu.sourceActor?.accessible_name ?? '?'}`);
+            this._logger.debug(
+                `Indicator menu opened for "${menu.sourceActor?.accessible_name ?? '?'}"`);
             return;
         }
 
@@ -405,19 +395,6 @@ export class TrayDrawer extends Signals.EventEmitter {
 
         // No animation on hover; it feels sluggish otherwise.
         this._menu.open(BoxPointer.PopupAnimation.NONE);
-
-        // TEMPORARY diagnostics.
-        const pos = this._menu.actor.get_transformed_position();
-        this._logger.warn(
-            `DIAG openMenu: isOpen=${this._menu.isOpen} ` +
-            `isEmpty=${this._menu.isEmpty()} ` +
-            `actorVisible=${this._menu.actor.visible} ` +
-            `boxPointerVisible=${this._menu._boxPointer?.visible} ` +
-            `rowChildren=${this._row.get_n_children()} ` +
-            `grab=${this._grab} ` +
-            `pos=${Math.round(pos.x)},${Math.round(pos.y)} ` +
-            `alloc=${this._menu.actor.get_allocated_width()}x` +
-            `${this._menu.actor.get_allocated_height()}`);
     }
 
     /**
