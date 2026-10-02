@@ -317,8 +317,9 @@ export class IconStore extends Signals.EventEmitter {
         this._signature = signature;
 
         if (changed) {
-            this._logger.debug(`Tracking ${this._records.size} host icon(s)`);
+            this._logModel('scan');
             this._applyLayout();
+            this._logModel('after layout');
             this.emit('changed');
         }
 
@@ -381,7 +382,7 @@ export class IconStore extends Signals.EventEmitter {
      * We only ever read that setting, never write it.
      */
     onHostLayoutChanged() {
-        this._logger.debug('Host tray-pos changed; re-applying drawer layout');
+        this._logger.warn('Host tray-pos changed; re-applying drawer layout');
 
         if (this._relayoutIdleId)
             return;
@@ -447,6 +448,33 @@ export class IconStore extends Signals.EventEmitter {
     /* Bookkeeping                                                         */
     /* ------------------------------------------------------------------ */
 
+    /**
+     * TEMPORARY diagnostics: dump what we discovered and where each container
+     * actually is. Removed once the drawer is verified working.
+     */
+    _logModel(phase) {
+        const roles = Main.panel?.statusArea ? Object.keys(Main.panel.statusArea) : [];
+        const hostRoles = roles.filter(r => r.startsWith(ROLE_PREFIX));
+
+        this._logger.warn(
+            `DIAG ${phase}: ${roles.length} statusArea role(s), ` +
+            `${hostRoles.length} appindicator-* role(s), ${this._records.size} record(s), ` +
+            `drawerRow=${this._drawerRow ? this._drawerRow.constructor.name : 'null'}`);
+
+        for (const record of this.orderedRecords) {
+            const parent = record.container?.get_parent();
+            this._logger.warn(
+                `DIAG ${phase} id=${record.id} ` +
+                `container=${record.container?.constructor?.name ?? 'null'} ` +
+                `parent=${parent?.constructor?.name ?? 'null'} ` +
+                `isPanelBox=${this._panelBoxes().includes(parent)} ` +
+                `inDrawer=${parent === this._drawerRow} ` +
+                `visible=${record.container?.visible} hidden=${record.hidden} ` +
+                `slot=${record.box?.constructor?.name ?? 'null'}@${record.index} ` +
+                `label=${this.labelFor(record)}`);
+        }
+    }
+
     _currentSignature() {
         return [...this._records.keys()].sort().join('\u0000');
     }
@@ -461,7 +489,7 @@ export class IconStore extends Signals.EventEmitter {
         if (!record || record.button !== button)
             return;
 
-        this._logger.debug(`Host icon "${id}" went away`);
+        this._logger.warn(`Host icon "${id}" went away`);
         this._discard(record);
         this._signature = this._currentSignature();
         this.emit('changed');
@@ -522,7 +550,7 @@ export class IconStore extends Signals.EventEmitter {
         const source = Gio.SettingsSchemaSource.get_default();
         const schema = source?.lookup(HOST_SCHEMA_ID, true);
         if (!schema) {
-            this._logger.debug(`${HOST_SCHEMA_ID} not installed; not watching tray-pos`);
+            this._logger.warn(`${HOST_SCHEMA_ID} not installed; not watching tray-pos`);
             return;
         }
 
