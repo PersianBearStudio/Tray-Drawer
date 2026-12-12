@@ -23,7 +23,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install test dependencies
         run: |
@@ -44,7 +44,7 @@ jobs:
         run: ./tools/package.sh
 
       - name: Upload package and checksum
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tray-drawer-package
           path: |
