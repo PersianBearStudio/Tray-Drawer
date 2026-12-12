@@ -1,6 +1,6 @@
 /* Tray Drawer - stylesheet.css
  *
- * Compensation for GNOME's #panel-scoped status icon styling.
+ * Mostly compensation for GNOME's #panel-scoped status icon styling.
  *
  * Every rule that gives tray icons their geometry and hover feedback in
  * js/ui/theme/gnome-shell.css is scoped to the panel:
@@ -13,60 +13,66 @@
  * Once an icon's St.Bin is reparented into the drawer, none of those selectors
  * match any more. Without the rules below the icons would lose their horizontal
  * padding (and crash together edge to edge) and their hover/press feedback.
- * The values below mirror the shell theme.
+ * The values below mirror the shell theme with a little more breathing room.
  *
  * One deliberate deviation: GNOME hardcodes a white overlay for the panel
  * hover state. The drawer is an opaque popup that follows the system colour
- * scheme, so a neutral grey is used instead - it reads correctly in both the
- * light and the dark theme.
+ * scheme, so a neutral grey tint is used instead - it reads correctly in both
+ * the light and the dark theme.
  */
 
 .tray-drawer-row {
-    spacing: 0;
-    padding: 2px 4px;
+    spacing: 2px;
+    padding: 4px 4px 6px;
 }
 
 .tray-drawer-row .panel-button {
-    /* PanelMenu.ButtonBox sets x_expand/y_expand, which is what makes panel
-     * buttons share the spare panel width. Inside the dropdown we want the
-     * icons at their natural size. */
-    x-expand: 0;
-    y-expand: 0;
+    -natural-hpadding: 8px;
+    -minimum-hpadding: 4px;
 
-    -natural-hpadding: 12px;
-    -minimum-hpadding: 6px;
-
-    border: 3px solid transparent;
+    border: 2px solid transparent;
     border-radius: 999px;
     background-color: transparent;
-    transition-duration: 150ms;
+    transition-duration: 120ms;
 }
 
 .tray-drawer-row .panel-button:hover,
 .tray-drawer-row .panel-button:focus {
-    box-shadow: inset 0 0 0 100px rgba(128, 128, 128, 0.28);
+    background-color: rgba(128, 128, 128, 0.18);
+}
+
+.tray-drawer-row .panel-button:focus {
+    border-color: rgba(128, 128, 128, 0.45);
 }
 
 .tray-drawer-row .panel-button:active,
 .tray-drawer-row .panel-button:checked {
-    box-shadow: inset 0 0 0 100px rgba(128, 128, 128, 0.42);
+    background-color: rgba(128, 128, 128, 0.30);
 }
 
 .tray-drawer-row .panel-button:active:hover,
 .tray-drawer-row .panel-button:checked:hover {
-    box-shadow: inset 0 0 0 100px rgba(128, 128, 128, 0.5);
+    background-color: rgba(128, 128, 128, 0.38);
 }
 
 .tray-drawer-row .panel-status-indicators-box {
-    spacing: 4px;
+    spacing: 2px;
 }
 
 .tray-drawer-row .system-status-icon {
     icon-size: 1.091em;
-    padding: 0 6px;
-    margin: 0 4px;
+    padding: 0 5px;
+    margin: 0 3px;
 }
 
 .tray-drawer-row .panel-status-indicators-box > .system-status-icon {
     padding: 0;
+}
+
+.tray-drawer-chevron {
+    icon-size: 1.091em;
+}
+
+.tray-drawer-menu .popup-separator-menu-item {
+    margin: 2px 0;
 }

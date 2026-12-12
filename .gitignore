@@ -1,2 +1,24 @@
-schemas/gschemas.compiled
-*.zip
+# Generated extension packages
+/dist/
+*.shell-extension.zip
+
+# Generated GSettings schema
+/schemas/gschemas.compiled
+
+# Test build output
+/tests/build/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+
+# Node.js / lint caches
+/node_modules/
+/.eslintcache
+
+# Editor and OS files
+.vscode/
+.idea/
+*~
+.DS_Store
+*.log

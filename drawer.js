@@ -11,9 +11,24 @@
  *           `- one PopupMenuItem per tracked icon, to hide/show it
  *
  * The icons inside drawerSection are the host's own widgets. We never add
- * handlers to them, so their click handling, activation, scroll and dbusmenu
- * popups behave exactly as they did in the panel. The only thing that changes
- * is where their St.Bin lives.
+ * handlers to them, so their primary, middle and scroll handling, activation
+ * and dbusmenu popups behave exactly as they did in the panel. The only thing
+ * that changes is where their St.Bin lives.
+ *
+ * Legacy XEmbed icons are the one exception to "menus behave as in the panel".
+ * Their context menu is a native override-redirect X11 window, which shell
+ * actors cannot be stacked above. A secondary click on one while it is inside
+ * the drawer is therefore stopped before the host forwards it, so no menu can
+ * open underneath the popup. Primary clicks keep working, and the same menu is
+ * still available from the panel.
+ *
+ * Close behaviour is explicit, not hover-driven:
+ *   - clicking the panel button toggles the drawer (native PanelMenu.Button
+ *     behaviour, which we do not override);
+ *   - a click outside the drawer closes it;
+ *   - Escape closes it;
+ *   - moving the pointer away does NOT close it, and neither does clicking
+ *     inside it or opening an indicator menu belonging to one of its icons.
  *
  * Modality: the drawer opts out of Main.panel.menuManager and owns its own
  * grab. See _mount() for why.
@@ -31,8 +46,6 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Signals from 'resource:///org/gnome/shell/misc/signals.js';
 
-import {CLOSE_DELAY_KEY, OPEN_DELAY_KEY} from './iconStore.js';
-
 export class TrayDrawer extends Signals.EventEmitter {
     /**
      * @param {string} uuid Extension uuid, used as the panel role.
@@ -46,22 +59,38 @@ export class TrayDrawer extends Signals.EventEmitter {
         this._settings = settings;
         this._logger = logger;
 
-        this._openId = 0;
-        this._closeId = 0;
         this._toggleSignature = '';
 
         /** Our own modal grab, replacing the one menuManager would hold. */
         this._grab = 0;
 
+        /** Deferred toggle-list rebuild, so we never rebuild mid-emission. */
+        this._rebuildId = 0;
+        this._rebuildStore = null;
+
+        /** Deferred close, used to undo a reopen the panel button caused. */
+        this._closeId = 0;
+
         /**
-         * Menus belonging to the icons currently in the drawer, keyed by the
-         * menu object. Tracked only to observe their open state: opening one of
-         * them is a continuation of interacting with the drawer, not a reason
-         * to close it.
-         *
-         * @type {Map<object, number>} menu -> handler id
+         * Set while handling a press on our own panel button, consumed by the
+         * open that the button's click gesture may cause for that same press.
+         * See _onCapturedEvent().
          */
-        this._childMenus = new Map();
+        this._chevronPress = false;
+        this._chevronPressId = 0;
+
+        /**
+         * The model, needed to find the *current* menu of each hidden icon.
+         *
+         * We deliberately do not cache menus in a set: a host may replace a
+         * button's menu when the app changes its D-Bus menu object, and a cached
+         * set would then contain a dead menu while the live one is unknown. The
+         * symptom is that clicking inside the new menu closes the drawer. Look
+         * the menus up on demand instead.
+         *
+         * @type {?import('./iconStore.js').IconStore}
+         */
+        this._store = null;
 
         this._button = this._createButton();
         this._createMenu();
@@ -83,21 +112,32 @@ export class TrayDrawer extends Signals.EventEmitter {
         }
 
         const button = new PanelMenu.Button(0.5, 'Tray Drawer', false);
+        button.set_accessible_name('Open tray drawer');
 
         const box = new St.BoxLayout({
-            style_class: 'panel-status-indicators-box',
+            style_class: 'panel-status-indicators-box tray-drawer-button-box',
         });
-        box.add_child(new St.Icon({
+        this._chevron = new St.Icon({
             icon_name: 'pan-down-symbolic',
-            style_class: 'system-status-icon',
-        }));
+            style_class: 'system-status-icon tray-drawer-chevron',
+        });
+        box.add_child(this._chevron);
         button.add_child(box);
 
         return button;
     }
 
+    _syncButtonState(isOpen) {
+        if (this._chevron)
+            this._chevron.icon_name = isOpen ? 'pan-up-symbolic' : 'pan-down-symbolic';
+
+        this._button?.set_accessible_name(
+            isOpen ? 'Close tray drawer' : 'Open tray drawer');
+    }
+
     _createMenu() {
         this._menu = this._button.menu;
+        this._menu.actor.add_style_class_name('tray-drawer-menu');
 
         // Section whose box *is* the icon row: using a section rather than a
         // PopupMenuItem wrapper avoids the item padding and hover background.
@@ -109,26 +149,38 @@ export class TrayDrawer extends Signals.EventEmitter {
         this._row.add_style_class_name('tray-drawer-row');
         this._menu.addMenuItem(this._drawerSection);
 
+        // The drawer has two jobs: showing the tray icons, and moving icons
+        // between the drawer and the panel. Separate them without turning the
+        // toggle list into a second visual section.
+        this._separator = new PopupMenu.PopupSeparatorMenuItem();
+        this._menu.addMenuItem(this._separator);
+
         this._toggleSection = new PopupMenu.PopupMenuSection();
         this._menu.addMenuItem(this._toggleSection);
 
-        // PopupMenu does not enable hover tracking on itself; we need it to
-        // know when the pointer is inside the open drawer.
-        this._menu.actor.track_hover = true;
-
-        this._button.connectObject('notify::hover',
-            () => this._onHoverChanged(), this);
-        this._menu.actor.connectObject('notify::hover',
-            () => this._onHoverChanged(), this);
-
         // menuManager normally routes key presses and outside clicks here for
         // every panel menu. We are not in menuManager (see _mount), so we do it
-        // ourselves.
+        // ourselves, following the same pattern PopupMenuManager uses.
+        //
+        // Note we deliberately do NOT enable hover tracking or connect to
+        // notify::hover any more: the drawer no longer reacts to the pointer
+        // leaving.
         this._menu.actor.connectObject('captured-event',
             this._onCapturedEvent.bind(this), this);
 
         this._menu.connect('open-state-changed', (menu, isOpen) => {
-            this._cancelTimers();
+            this._syncButtonState(isOpen);
+
+            // PanelMenu.Button owns a Clutter.ClickGesture whose 'recognize'
+            // calls menu.toggle(). For a press on our own panel button we close
+            // here and ask for the press to be stopped, but we cannot rely on
+            // that stop being honoured for a gesture. So if the button's toggle
+            // reopens us for that same press, undo it: the user asked to close.
+            if (isOpen && this._chevronPress) {
+                this._chevronPress = false;
+                this._closeSuppressed();
+                return;
+            }
 
             if (isOpen) {
                 this._grab = Main.pushModal(this._menu.actor, {
@@ -137,11 +189,7 @@ export class TrayDrawer extends Signals.EventEmitter {
             } else if (this._grab) {
                 Main.popModal(this._grab);
                 this._grab = 0;
-                // Note the icons went with us: closing the drawer hides the
-                // row, and PanelMenu.Button.vfunc_hide() closes the button's
-                // own menu, so no child menu can survive this. Their handlers
-                // stay connected so a reopen does not need a store change to
-                // pick them up again.
+                this._closeOpenChildMenus();
             }
 
             this.emit('opened', isOpen);
@@ -162,8 +210,10 @@ export class TrayDrawer extends Signals.EventEmitter {
         //
         // So we opt out and hold our own modal grab instead. The trade-off is
         // that menuManager no longer closes us when some *other* panel menu
-        // opens (quick settings, the calendar); _onHoverChanged compensates by
-        // closing us when the pointer leaves and no child menu is open.
+        // opens (quick settings, the calendar) - because it no longer knows we
+        // exist. _onCapturedEvent covers that case directly now: a press on any
+        // other panel menu is an outside press as far as we are concerned, so we
+        // close and let the press carry on to its real target.
         Main.panel.menuManager.removeMenu(this._menu);
     }
 
@@ -178,18 +228,36 @@ export class TrayDrawer extends Signals.EventEmitter {
      * @param {import('./iconStore.js').IconStore} store
      */
     refresh(store) {
+        this._store = store;
         store.setDrawerRow(this._row);
         // PanelMenu.Button exposes setSensitive(); there is no set_sensitive().
         this._button.setSensitive(store.size > 0);
 
-        this._trackChildMenus(store);
         this._rebuildToggles(store);
         store.relayout();
     }
 
+    /** Whether the drawer is currently on screen. */
+    get isOpen() {
+        return !!this._menu?.isOpen;
+    }
+
+    /** Close the drawer, if open. Used when the last tray icon disappears. */
+    close() {
+        if (this.isOpen)
+            this._menu.close(BoxPointer.PopupAnimation.FULL);
+    }
+
     destroy() {
         this._cancelTimers();
-        this._cancelChildMenus();
+
+        // Same reason as the close path: an indicator popup outlives our row
+        // unless we close it, and destroying us leaves nothing to close it.
+        this._closeOpenChildMenus();
+
+        this._store = null;
+        this._rebuildStore = null;
+        this._chevronPress = false;
 
         // Defensive: the store restores icons before we are destroyed, but if
         // anything is still parented here we must not let tearing down the
@@ -213,8 +281,11 @@ export class TrayDrawer extends Signals.EventEmitter {
         }
 
         if (this._button) {
-            // disconnectObject() drops the hover and captured-event handlers
-            // before the button starts tearing down.
+            // Drop our own handlers *before* anything starts tearing down, so we
+            // never touch a disposed actor. The captured-event handler is on the
+            // menu actor, not on the button, so it needs its own disconnect:
+            // relying on the actor being destroyed would work by accident.
+            this._menu?.actor?.disconnectObject(this);
             this._button.disconnectObject(this);
 
             // Do NOT destroy this._menu here. PanelMenu.Button._onDestroy()
@@ -225,6 +296,12 @@ export class TrayDrawer extends Signals.EventEmitter {
             this._button = null;
             this._menu = null;
         }
+
+        this._chevron = null;
+        this._separator = null;
+        this._drawerSection = null;
+        this._toggleSection = null;
+        this._row = null;
     }
 
     /* ------------------------------------------------------------------ */
@@ -232,104 +309,164 @@ export class TrayDrawer extends Signals.EventEmitter {
     /* ------------------------------------------------------------------ */
 
     /**
-     * Follow the menus of the icons currently sitting in the drawer.
+     * The menus of the icons currently in the drawer, looked up fresh.
      *
-     * Read-only observation: we connect to `open-state-changed` on the host's
-     * menu objects so we can tell "the pointer left the drawer" apart from "the
-     * pointer moved from an icon into that icon's own menu". Nothing about the
-     * host's behaviour changes.
+     * A host is free to replace `button.menu` at any time (the SNI `Menu`
+     * property can change). Reading through the live model means we always see
+     * the menu the button actually has now. Nothing is connected to a host
+     * object, so there is no handler to leak when an icon disappears.
      */
-    _trackChildMenus(store) {
-        const wanted = new Set();
+    *_childMenuObjects() {
+        if (!this._store)
+            return;
 
-        for (const record of store.orderedRecords) {
+        for (const record of this._store.orderedRecords) {
             if (!record.hidden)
                 continue;
 
-            const menu = record.button.menu;
-            // PopupDummyMenu reuses the button as its actor (legacy tray icons);
-            // those have no popup of their own to track.
+            let menu;
+            try {
+                menu = record.button?.menu;
+            } catch {
+                // The button was disposed between refresh and this event.
+                continue;
+            }
+
+            // PopupDummyMenu reuses the button as its actor (legacy tray
+            // icons); there is no shell popup to track or close.
             if (!menu || menu.actor === menu.sourceActor)
                 continue;
 
-            wanted.add(menu);
-            if (this._childMenus.has(menu))
+            yield menu;
+        }
+    }
+
+    /** Is `target` part of the drawer, or of a menu opened by one of its icons? */
+    _isOurs(target) {
+        if (!target)
+            return false;
+
+        if (this._menu?.actor?.contains(target))
+            return true;
+
+        for (const menu of this._childMenuObjects()) {
+            if (!menu.isOpen)
                 continue;
-
-            this._childMenus.set(menu,
-                menu.connect('open-state-changed',
-                    (m, isOpen) => this._onChildMenuOpenState(m, isOpen)));
+            try {
+                if (menu.actor?.contains(target))
+                    return true;
+            } catch {
+                // A menu the host destroyed: isOpen is normally false by then,
+                // but never let a disposed actor break event handling.
+            }
         }
 
-        for (const [menu, id] of [...this._childMenus]) {
-            if (wanted.has(menu))
-                continue;
-            menu.disconnect(id);
-            this._childMenus.delete(menu);
-        }
-    }
-
-    _onChildMenuOpenState(menu, isOpen) {
-        if (isOpen) {
-            // The pointer is about to travel off our actors and into the
-            // indicator's popup, which lives in Main.uiGroup rather than in our
-            // row. Cancelling here is what makes that path count as one
-            // continuous interaction instead of a leave.
-            this._cancelId('_closeId');
-            this._logger.debug(
-                `Indicator menu opened for "${menu.sourceActor?.accessible_name ?? '?'}"`);
-            return;
-        }
-
-        // The child menu closed. If the pointer is not back over us, we are
-        // now genuinely idle and should close.
-        if (!this._isPointerWithin())
-            this._scheduleClose();
-    }
-
-    _cancelChildMenus() {
-        for (const [menu, id] of this._childMenus)
-            menu.disconnect(id);
-        this._childMenus.clear();
-    }
-
-    _hasOpenChildMenu() {
-        for (const menu of this._childMenus.keys()) {
-            if (menu.isOpen)
-                return true;
-        }
         return false;
+    }
+
+    /**
+     * Close any indicator menu still open when the drawer goes away.
+     *
+     * An indicator menu lives in Main.uiGroup, not inside our popup, so closing
+     * the drawer does not take it down with it. Left alone it would hang over a
+     * closed drawer with its own modal grab still pushed - a popup that nothing
+     * owns any more. `menu.close()` is public and is exactly what
+     * PopupMenuManager does on an outside click.
+     */
+    _closeOpenChildMenus() {
+        for (const menu of this._childMenuObjects()) {
+            if (!menu.isOpen)
+                continue;
+            try {
+                menu.close(BoxPointer.PopupAnimation.NONE);
+            } catch (e) {
+                this._logger.debug(`Could not close an indicator menu: ${e.message}`);
+            }
+        }
     }
 
     /* ------------------------------------------------------------------ */
     /* Toggle list                                                         */
     /* ------------------------------------------------------------------ */
 
-    _rebuildToggles(store) {
-        const entries = store.orderedRecords.map(record => ({
+    _toggleSignatureFor(store) {
+        return JSON.stringify(store.orderedRecords.map(record => ({
             id: record.id,
             label: store.labelFor(record),
             hidden: record.hidden,
-        }));
+        })));
+    }
 
-        const signature = JSON.stringify(entries);
+    /**
+     * Rebuild the toggle list from an idle.
+     *
+     * Activating an item emits straight back into refresh(), so rebuilding
+     * synchronously would destroy the very PopupMenuItem whose 'activate' signal
+     * we are still inside. Deferring puts us outside that emission. Only one
+     * rebuild is ever queued, and it renders the newest state, so a burst of
+     * changes still costs a single pass.
+     */
+    _rebuildToggles(store) {
+        const signature = this._toggleSignatureFor(store);
         if (signature === this._toggleSignature)
             return;
-        this._toggleSignature = signature;
 
-        // Activation emits straight back into refresh(), so rebuilding here
-        // would destroy the very item whose signal we are still handling.
-        // Deferring to an idle callback puts us outside that emission.
+        this._toggleSignature = signature;
+        this._rebuildStore = store;
+
+        if (this._rebuildId)
+            return;
+
+        this._rebuildId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._rebuildId = 0;
+            const latest = this._rebuildStore;
+            this._rebuildStore = null;
+            this._fillToggles(latest);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _fillToggles(store) {
+        // The extension may have been disabled between queueing and running.
+        if (!store || !this._toggleSection)
+            return;
+
         this._toggleSection.removeAll();
 
-        for (const {id, label, hidden} of entries) {
+        const hasHidden = store.orderedRecords.some(record => record.hidden);
+        if (this._row)
+            this._row.visible = hasHidden;
+        if (this._separator)
+            this._separator.actor.visible = hasHidden;
+
+        for (const record of store.orderedRecords) {
+            const id = record.id;
+            const hidden = record.hidden;
+            const label = store.labelFor(record);
+
             const text = hidden
-                ? `Show "${label}" in the panel`
-                : `Hide "${label}" in the drawer`;
+                ? `Move “${label}” to the panel`
+                : `Move “${label}” to the drawer`;
 
             const item = new PopupMenu.PopupMenuItem(text);
+            // The standard shell ornament is the location indicator: a filled
+            // dot appears only while `record.hidden` says this icon is in the
+            // drawer, so the panel action stays visually unchanged.
+            if (hidden)
+                item.setOrnament(PopupMenu.Ornament.DOT);
             item.connect('activate', () => {
-                this.emit('toggle-requested', id, !hidden);
+                // The list is rebuilt from an idle. If two changes land in one
+                // turn, an item from the previous model can still be clicked;
+                // ask the model what is true now instead of trusting `hidden`.
+                let currentlyHidden = hidden;
+                try {
+                    const current = store.orderedRecords.find(r => r.id === id);
+                    if (current)
+                        currentlyHidden = current.hidden;
+                } catch {
+                    // The store was torn down; fall back to the rendered state.
+                }
+                this.emit('toggle-requested', id, !currentlyHidden);
             });
             this._toggleSection.addMenuItem(item);
         }
@@ -339,81 +476,131 @@ export class TrayDrawer extends Signals.EventEmitter {
     /* Open / close                                                        */
     /* ------------------------------------------------------------------ */
 
-    /** Is the pointer over anything we own: the panel button or the drawer? */
-    _isPointerWithin() {
-        return this._button.hover || this._menu?.actor.hover;
-    }
+    /**
+     * Is this a secondary click aimed at a legacy XEmbed icon in the drawer?
+     *
+     * Those icons have no shell menu. The host forwards every click to the
+     * application's X11 window, and a secondary click there opens an
+     * override-redirect native menu that is stacked below all shell actors. The
+     * user would see it under the drawer, or not at all, so the drawer consumes
+     * that click before the host can forward it. Primary clicks are deliberately
+     * not matched, and a legacy icon in the panel is outside this handler.
+     */
+    _isLegacySecondaryClick(target, event) {
+        if (!target || !this._store ||
+            event.get_button?.() !== Clutter.BUTTON_SECONDARY)
+            return false;
 
-    _onHoverChanged() {
-        if (this._isPointerWithin()) {
-            this._cancelId('_closeId');
-            this._cancelId('_openId');
-            if (this._menu?.isOpen)
-                return;
+        for (const record of this._store.orderedRecords) {
+            if (!record.hidden || !record.legacy)
+                continue;
 
-            const delay = this._settings.get_int(OPEN_DELAY_KEY);
-            if (delay <= 0) {
-                this._openMenu();
-                return;
+            try {
+                if (record.container?.contains(target))
+                    return true;
+            } catch {
+                // The host disposed the icon between its refresh and this event.
             }
-            this._openId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
-                this._openId = 0;
-                this._openMenu();
-                return GLib.SOURCE_REMOVE;
-            });
-            return;
         }
 
-        this._cancelId('_openId');
-        this._scheduleClose();
-    }
-
-    _scheduleClose() {
-        if (this._hasOpenChildMenu())
-            return;
-
-        this._cancelId('_closeId');
-
-        // The gap between the panel button and the dropdown would close the
-        // menu immediately, so wait a little.
-        const delay = this._settings.get_int(CLOSE_DELAY_KEY);
-        this._closeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
-            this._closeId = 0;
-            // Re-check rather than trusting the state at schedule time: the
-            // pointer may have come back, or an indicator menu may have opened
-            // in the meantime.
-            if (this._isPointerWithin() || this._hasOpenChildMenu())
-                return GLib.SOURCE_REMOVE;
-            this._menu?.close(BoxPointer.PopupAnimation.NONE);
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _openMenu() {
-        if (!this._menu || this._menu.isOpen)
-            return;
-
-        // No animation on hover; it feels sluggish otherwise.
-        this._menu.open(BoxPointer.PopupAnimation.NONE);
+        return false;
     }
 
     /**
      * Stand-in for the part of PopupMenuManager we gave up: Escape closes, and
      * so does a click outside the drawer.
+     *
+     * Opening needs no code here at all - PanelMenu.Button already toggles its
+     * own menu on click, and that is also what makes a second click close it.
+     * The only part we have to own is making sure that second click *stays*
+     * closed.
      */
     _onCapturedEvent(actor, event) {
-        if (event.type() === Clutter.EventType.KEY_PRESS) {
-            if (event.get_key_symbol() === Clutter.KEY_Escape && this._menu.isOpen) {
-                this._menu.close(BoxPointer.PopupAnimation.FULL);
+        const menu = this._menu;
+        if (!menu?.isOpen)
+            return Clutter.EVENT_PROPAGATE;
+
+        const type = event.type();
+
+        if (type === Clutter.EventType.KEY_PRESS) {
+            if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                menu.close(BoxPointer.PopupAnimation.FULL);
                 return Clutter.EVENT_STOP;
             }
-        } else if ((event.type() === Clutter.EventType.BUTTON_PRESS ||
-                    event.type() === Clutter.EventType.TOUCH_BEGIN) &&
-                   !actor.contains(global.stage.get_event_actor(event))) {
-            this._menu.close(BoxPointer.PopupAnimation.FULL);
+            return Clutter.EVENT_PROPAGATE;
         }
 
+        if (type !== Clutter.EventType.BUTTON_PRESS &&
+            type !== Clutter.EventType.BUTTON_RELEASE &&
+            type !== Clutter.EventType.TOUCH_BEGIN)
+            return Clutter.EVENT_PROPAGATE;
+
+        const target = global.stage.get_event_actor(event);
+
+        // A legacy XEmbed icon's native context menu cannot be raised above the
+        // drawer. Consume both halves of a secondary click so the host never
+        // forwards it to the X11 window. Everything else is left alone.
+        if (this._isLegacySecondaryClick(target, event))
+            return Clutter.EVENT_STOP;
+
+        if (type === Clutter.EventType.BUTTON_RELEASE)
+            return Clutter.EVENT_PROPAGATE;
+
+        // Our own panel button: close, and stop the press reaching the button's
+        // click gesture, which would otherwise toggle us straight back open.
+        // The flag is the authoritative half of this - it makes the outcome
+        // "closed" even if the stop below is not honoured for a gesture.
+        //
+        // Hit-test the container, not the button: the panel item is the Bin that
+        // wraps the button, and its padding is part of the chevron as far as the
+        // user is concerned.
+        const panelItem = this._button?.container ?? this._button;
+        if (panelItem?.contains(target)) {
+            this._markChevronPress();
+            menu.close(BoxPointer.PopupAnimation.FULL);
+            return Clutter.EVENT_STOP;
+        }
+
+        // Inside the drawer, or inside a menu belonging to one of its icons:
+        // that is the interaction continuing, not an outside click.
+        if (this._isOurs(target))
+            return Clutter.EVENT_PROPAGATE;
+
+        // Anything else closes us, and the press carries on to whatever is
+        // really underneath, which is what a GNOME panel menu does too.
+        menu.close(BoxPointer.PopupAnimation.FULL);
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _markChevronPress() {
+        this._chevronPress = true;
+
+        // Clear it on the next idle. The button's click gesture, if it fires at
+        // all, does so inside this same event dispatch - so by the time the idle
+        // runs we already know whether it toggled us, and a flag left behind
+        // could never swallow a later, genuine open.
+        this._cancelId('_chevronPressId');
+        this._chevronPressId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._chevronPressId = 0;
+            this._chevronPress = false;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    /**
+     * Close after being reopened by our own panel button.
+     *
+     * Deferred because this is reached from inside open-state-changed(true),
+     * and driving PopupMenu.close() from within its own open-state-changed is
+     * a re-entrancy we should not ask for.
+     */
+    _closeSuppressed() {
+        this._cancelId('_closeId');
+        this._closeId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._closeId = 0;
+            this._menu?.close(BoxPointer.PopupAnimation.NONE);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _cancelId(prop) {
@@ -424,7 +611,8 @@ export class TrayDrawer extends Signals.EventEmitter {
     }
 
     _cancelTimers() {
-        this._cancelId('_openId');
+        this._cancelId('_rebuildId');
         this._cancelId('_closeId');
+        this._cancelId('_chevronPressId');
     }
 }

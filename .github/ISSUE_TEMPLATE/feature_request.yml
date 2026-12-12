@@ -1,0 +1,55 @@
+name: Feature request
+description: Suggest a focused improvement to Tray Drawer
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please keep the scope within the extension's purpose: moving
+        host-published application tray icons between the panel and a drawer. Tray
+        protocol implementation, GNOME's own indicators and other extensions'
+        panel buttons are intentionally out of scope.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the user-facing need, not only the proposed UI.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What should happen, and when?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing workarounds, other extensions, or simpler options.
+    validations:
+      required: false
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Compatibility and scope notes
+      description: Does this depend on a host, a GNOME Shell version, or private host state?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+        - label: This request fits the documented scope and limitations.
+          required: true

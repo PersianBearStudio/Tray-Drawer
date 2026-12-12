@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gjs \
+            libglib2.0-bin \
+            eslint \
+            nodejs \
+            python3 \
+            zip \
+            unzip
+
+      - name: Run local checks
+        run: ./tools/check.sh
+
+      - name: Build release package
+        run: ./tools/package.sh
+
+      - name: Upload package and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: tray-drawer-package
+          path: |
+            dist/tray-drawer@local.shell-extension.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

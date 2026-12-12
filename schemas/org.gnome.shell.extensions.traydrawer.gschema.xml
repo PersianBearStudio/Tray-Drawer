@@ -7,28 +7,18 @@
       <default>[]</default>
       <summary>Icons living in the drawer</summary>
       <description>
-        Unique identifiers (the StatusNotifierItem Id, or
-        "legacy:&lt;wm_class&gt;:&lt;pid&gt;" for legacy tray icons) of the tray icons that
-        are moved out of the panel and into the drawer.
+        Unique identifiers of the tray icons moved out of the panel and into the
+        drawer. These are the host's uniqueId values: the StatusNotifierItem Id,
+        or "legacy:&lt;wm_class&gt;:&lt;pid&gt;" for legacy XEmbed/X11 icons.
+        Entries for applications that are not running are harmlessly ignored.
       </description>
     </key>
 
-    <key name="open-delay" type="i">
-      <default>250</default>
-      <range min="0" max="2000"/>
-      <summary>Hover open delay</summary>
-      <description>Milliseconds to wait before opening the drawer on hover.</description>
-    </key>
-
-    <key name="close-delay" type="i">
-      <default>400</default>
-      <range min="0" max="5000"/>
-      <summary>Hover close delay</summary>
-      <description>
-        Milliseconds to wait before closing the drawer once the pointer has left
-        both the drawer button and the open drawer.
-      </description>
-    </key>
+    <!--
+      open-delay and close-delay were removed. They existed only to debounce
+      hover-driven open and close; the drawer now closes explicitly (chevron,
+      outside click, or Escape) and does not react to the pointer leaving.
+    -->
 
   </schema>
 </schemalist>

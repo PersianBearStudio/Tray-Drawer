@@ -1,205 +1,394 @@
 # Tray Drawer
 
-A Windows-style collapsible drawer for tray icons on GNOME Shell 50.1.
+**English** · [فارسی](README.fa.md)
 
-Tray Drawer does **not** implement the tray protocol. It moves the icons that an
-already-running AppIndicator / StatusNotifierItem host has built, between the
-visible panel and a dropdown. If no such host is present, Tray Drawer stays
-inert and says so in the log.
+A collapsible, Windows-style tray drawer for **GNOME Shell 50**. Tray Drawer moves
+application tray icons published by an existing AppIndicator /
+StatusNotifierItem host between the panel and a dropdown, including legacy
+XEmbed/X11 icons.
 
-## How the integration works
+Tray Drawer is **not** a tray implementation. It does not speak the
+StatusNotifierItem protocol and does not create tray icons. It gives the icons
+already published by a host a second place to live: a compact drawer that opens
+from a panel chevron.
 
-GNOME Shell 50.1 ships no tray support at all: `ui/status/tray.js` is gone, and
-the only native piece left is the C-level `Shell.TrayManager`, which handles the
-X11 tray. Tray icons on this machine come from a separate extension —
-`ubuntu-appindicators@ubuntu.com` or `appindicatorsupport@rgcjonas.gmail.com` —
-which owns `org.kde.StatusNotifierWatcher` and builds every widget itself.
+> **Install:** download the release ZIP and follow
+> [INSTALL.md](INSTALL.md), or read the short version below. Log out and back in
+> after installing or updating; GNOME Shell caches extension modules for the
+> session.
 
-Tray Drawer piggybacks on that host using three properties of the contract:
+## Screenshots
 
-1. **Discovery.** The host registers each icon as
-   `Main.panel.addToStatusArea(`appindicator-${uniqueId}`, button, 1, pos)`, so
-   every host icon is a `appindicator-*` key in the shared
-   `Main.panel.statusArea` registry. Icons are matched by that string, never by
-   class: `instanceof` cannot cross extension module instances.
+No screenshots are committed yet. The repository reserves these placeholder
+paths for the first real captures:
 
-2. **The movable actor is `button.container`**, the `St.Bin` created by
-   `PanelMenu.ButtonBox._init()`. `Panel._addToPanelBox()` only ever does
-   `box.insert_child_at_index(container, position)`, so reparenting that Bin is
-   exactly the operation the panel itself performs. No host cooperation needed.
+- `docs/screenshots/panel.png` — the chevron in the panel while icons are in the
+  drawer.
+- `docs/screenshots/drawer.png` — the open drawer with several tray icons and the
+  move list.
 
-3. **The host keeps working.** `Main.panel.statusArea[role]` still points at the
-   button for as long as it lives, and `PanelMenu.Button` holds no reference to
-   `Main.panel` — its menu actor lives in `Main.uiGroup`. So dbusmenu popups,
-   activation, scroll and the host's own lookups keep working after the move. We
-   add no handlers to the host's widgets.
+Do not add mockups or generated images as documentation screenshots.
 
-## Files
+## Features
 
-| File | Role |
+- **Collapsible drawer.** A panel chevron opens a dropdown that holds the tray
+  icons you moved out of the panel.
+- **StatusNotifierItem and legacy XEmbed/X11 support.** Both icon kinds published
+  by a supported host are discovered, moved, remembered and restored through the
+  same code path.
+- **Two-way movement.** A per-icon menu action moves an icon to the drawer or
+  back to the panel. Moving is explicit; there is no hidden hover behaviour.
+- **Location indicator.** In the move list, GNOME Shell's standard dot marks the
+  icons that are currently in the drawer. Panel icons do not get a dot.
+- **Persistent arrangement.** The `hidden-icons` GSettings key keeps the
+  arrangement across updates, disable/enable cycles and application restarts
+  that reuse the same host identity.
+- **Host-aware reconciliation.** If the host re-registers an icon, changes
+  `tray-pos`, or rebuilds its widgets, Tray Drawer notices and restores the
+  expected arrangement without restarting the application.
+- **Explicit closing.** The drawer closes when you click the chevron again,
+  press <kbd>Esc</kbd>, or click outside it. It does not close merely because the
+  pointer left it, and interacting with an icon's own menu keeps it open.
+- **Strict scope.** GNOME's own indicators, quick settings, notifications, the
+  clock, and other extensions' panel buttons are never listed, hidden or moved.
+
+## Compatibility
+
+| Item | Status |
 | --- | --- |
-| `extension.js` | Entry point: enable/disable, store↔drawer wiring, teardown order |
-| `iconStore.js` | Model and host integration: discovery, reparenting, restore |
-| `drawer.js` | Panel button, dropdown row, toggle list, hover open/close |
-| `stylesheet.css` | Compensates for GNOME's `#panel`-scoped status-icon styling |
-| `schemas/` | `hidden-icons`, `open-delay`, `close-delay` |
+| GNOME Shell | **50.x only**; metadata declares `"shell-version": ["50"]` |
+| Verified Shell version | GNOME Shell **50.1** |
+| Session used for verification | Wayland (Ubuntu 26.04) |
+| StatusNotifierItem / AppIndicator host | `ubuntu-appindicators@ubuntu.com` or `appindicatorsupport@rgcjonas.gmail.com` |
+| Host used in the live verification run | `appindicatorsupport@rgcjonas.gmail.com` |
+| Legacy XEmbed/X11 tray icons | Supported through the host; live verification used Wayland and the host's XEmbed bridge |
+| X11 session | Not separately verified |
 
-## Settings
+Both hosts are supported through the same public role and `button.container`
+contract. The live verification run used
+`appindicatorsupport@rgcjonas.gmail.com`; `ubuntu-appindicators@ubuntu.com` was
+not the host in that run.
 
-`org.gnome.shell.extensions.traydrawer`
+GNOME Shell versions other than 50 are not supported. The extension uses Shell
+50 behaviour for panel menus, status-area roles and actor reparenting; loading it
+on another major version is not expected to work.
 
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `hidden-icons` | `as` | `[]` | Tray icon ids moved into the drawer |
-| `open-delay` | `i` | `250` | ms of hover before the drawer opens |
-| `close-delay` | `i` | `400` | ms after the pointer leaves before it closes |
+### Requirements
+
+- GNOME Shell 50.x.
+- One supported tray host, installed and enabled.
+- `gnome-extensions` and `glib-compile-schemas` from the normal GNOME desktop
+  tooling.
+- No additional runtime packages. The tests need `gjs`, `python3`, `node`,
+  `eslint`, `zip` and `unzip`; see [Development](#development).
+
+Check which relevant extensions are enabled:
 
 ```sh
-# Put every tray icon in the drawer
-gsettings set org.gnome.shell.extensions.traydrawer hidden-icons \
-  "['WhiteVPN', 'spotify_client']"
-
-# Back to nothing hidden
-gsettings reset org.gnome.shell.extensions.traydrawer hidden-icons
+gnome-extensions list --enabled | grep -E 'appindicator|tray-drawer'
 ```
 
-Icons are identified by the StatusNotifierItem `Id`, or by
-`legacy:<wm_class>:<pid>` for legacy X11 tray icons.
+## Installation
 
-## Install
+The full, step-by-step guide is in [INSTALL.md](INSTALL.md). The verified short
+version:
+
+### From the release ZIP
+
+Keep the ZIP and `SHA256SUMS` in the same directory, then:
+
+```sh
+sha256sum -c SHA256SUMS
+gnome-extensions install --force tray-drawer@local.shell-extension.zip
+
+# The installer normally compiles the schema. This command is idempotent and
+# makes the step explicit if your desktop did not do it.
+glib-compile-schemas \
+  "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local/schemas"
+```
+
+Log out and log back in so GNOME Shell sees the extension directory. Then enable
+it and check its state:
+
+```sh
+gnome-extensions enable tray-drawer@local
+gnome-extensions info tray-drawer@local
+```
+
+`State: ENABLED` (or `ACTIVE` in some builds) is what you want. The chevron
+appears only after the host has published at least one tray icon. Applications
+that register later are picked up automatically.
 
 ### From a checkout
 
 ```sh
-cd tray-drawer
-glib-compile-schemas schemas/
-mkdir -p ~/.local/share/gnome-shell/extensions/tray-drawer@local
-cp -r metadata.json extension.js iconStore.js drawer.js stylesheet.css schemas \
-      ~/.local/share/gnome-shell/extensions/tray-drawer@local/
+install -d "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local"
+cp metadata.json extension.js iconStore.js drawer.js stylesheet.css \
+  "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local/"
+cp -r schemas \
+  "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local/"
+glib-compile-schemas \
+  "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local/schemas"
 ```
 
-GNOME Shell enumerates extension directories **only at startup** — there is no
-directory monitor and `Alt+F2 → r` does not rescan. Log out and back in.
+Log out and back in, then enable the extension with the command above.
 
-### As a zip
+## Updating
 
 ```sh
-gnome-extensions pack --force \
-  --extra-source="$PWD/drawer.js" \
-  --extra-source="$PWD/iconStore.js" \
-  "$PWD"
 gnome-extensions install --force tray-drawer@local.shell-extension.zip
+glib-compile-schemas \
+  "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local/schemas"
 ```
 
-`--extra-source` is required for `drawer.js` and `iconStore.js`: `pack` only
-auto-includes `metadata.json`, `extension.js`, `stylesheet.css` and
-`schemas/*.xml`.
+Log out and back in. Without the logout, GNOME Shell keeps running the old module
+even though the files on disk have changed. The `hidden-icons` preference is
+preserved.
 
-## Enable
+## Uninstalling
 
 ```sh
-gnome-extensions enable tray-drawer@local
-gnome-extensions info tray-drawer@local     # check State
+gnome-extensions disable tray-drawer@local
+gnome-extensions uninstall tray-drawer@local
 ```
 
-A tray host must be enabled too (`ubuntu-appindicators@ubuntu.com` is active on
-this machine). Tray Drawer attaches by itself once icons appear, so it can be
-enabled before or after the host.
-
-### Logging
+To forget the stored arrangement as well:
 
 ```sh
-journalctl --user -f -o cat /usr/bin/gnome-shell | grep -i 'tray drawer'
+gsettings reset-recursively org.gnome.shell.extensions.traydrawer
 ```
 
-Look for `Tray Drawer attached to N tray icon(s)`. If you instead see
-`No AppIndicator host found, so Tray Drawer stays inert`, no host is registering
-`appindicator-*` roles.
+Disabling restores every moved icon to the panel before the extension is torn
+down. If the `gnome-extensions uninstall` command is unavailable in your session,
+remove the installed directory manually after disabling the extension:
 
-Routine messages are logged at `debug` level, which GJS suppresses unless
-`G_MESSAGES_DEBUG=all` is set on the shell's environment. Only genuine problems
-are logged at `warn`. If you need the debug lines, export that variable before
-logging in.
+```sh
+rm -rf "$HOME/.local/share/gnome-shell/extensions/tray-drawer@local"
+```
 
-## Using it
+## Usage
 
-Hover the `⌄` button in the panel to open the drawer (click also works).
-Inside the menu:
+1. Install and enable Tray Drawer while a supported host is running.
+2. Click the `⌄` chevron in the panel. It points up while the drawer is open.
+3. Use the icon row to interact with the tray icons in the drawer. Left click,
+   middle click, scroll and StatusNotifierItem context menus keep working because
+   the icons are still the host's own widgets.
+4. Use the move list to send an icon to the panel or into the drawer. A dot next
+   to an entry means that icon is currently in the drawer.
+5. Close the drawer with the chevron, <kbd>Esc</kbd>, or a click outside it.
 
-- **Icon row** — the hidden icons. Their click, middle-click, scroll and right
-  click behave exactly as they did in the panel.
-- **Toggle list** — `Hide "<name>" in the drawer` / `Show "<name>" in the panel`
-  moves an icon in either direction.
+The drawer stays open while you interact with it, including while an indicator's
+own menu is open.
 
-## Behaviour notes
+### Legacy XEmbed icons
 
-- **Host `tray-pos` changes.** Changing it makes the host re-insert its icons at
-  index 1, pulling them out of the drawer. Tray Drawer re-applies its state on an
-  idle callback so it runs after the host's per-icon handlers. Tray Drawer only
-  ever *reads* that setting.
-- **Icon lifetime.** When an app quits, its record is dropped and its container
-  leaves the drawer, but the hidden preference is kept — so a restarted app comes
-  back hidden, like a Windows taskbar.
-- **Disable.** Every reparented container is returned to the panel box it came
-  from before the drawer is destroyed. Preferences survive, so re-enabling
-  restores the drawer. This ordering matters: destroying the menu while icons
-  are still inside it would destroy the host's widgets.
+Legacy icons keep their normal left/middle click, activation and scroll
+forwarding. Their context menu is a native override-redirect X11 window, and
+shell chrome is always above client X11 surfaces, so that menu cannot be drawn
+above the drawer. While a legacy icon is inside the drawer, secondary clicks on
+it are intentionally consumed. Move the icon back to the panel when you need its
+context menu. StatusNotifierItem right-click menus are unaffected.
 
-## Known limitations
+## Configuration
 
-Understood and accepted for now; none are being chased.
+There is no preferences window. All configuration is the extension's GSettings
+schema.
 
-- **Non-indicator entries appear in the toggle list.** The list is built from
-  every tracked `appindicator-*` role, including ones whose widget has no icon
-  worth moving. The store does not yet filter by SNI `Category`, or by whether
-  the host reported a usable icon.
-- **Moving icons means clicking a toggle.** There is no drag and drop.
-- **Clipboard Indicator is not detected.** It does not register as an
-  `appindicator-*` role, so the store never sees it.
-- **Opening a hidden icon's menu no longer suppresses notification banners.**
-  GNOME's `Panel._onMenuSet()` derives `boxAlignment` from which panel box holds
-  the indicator; outside those boxes it cannot tell, so `bannerBlocked` is never
-  set. Cosmetic only.
-- **Icons that self-hide via `status == PASSIVE` keep doing so.** That is the
-  host's behaviour and we deliberately do not override it.
-- **Identified by `Id`,** so two apps reporting the same `Id` would collide.
-- Depends on the host extension using the upstream role naming and
-  `button.container`. Both forks on this machine do.
-- Not started: preferences window, settings UI for the delays.
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `hidden-icons` | string array (`as`) | `[]` | Host `uniqueId` values for icons kept in the drawer |
 
-## Design notes
+```sh
+# Read the current arrangement.
+gsettings get org.gnome.shell.extensions.traydrawer hidden-icons
 
-Three details worth knowing before changing anything here.
+# Put the named icons in the drawer.
+gsettings set org.gnome.shell.extensions.traydrawer hidden-icons \
+  "['example-app', 'legacy:example-app:1234']"
 
-**The drawer is not in `Main.panel.menuManager`.** That manager treats all panel
-menus as siblings and closes whichever was active when another opens
-(`PopupMenuManager._onMenuOpenState`, `js/ui/popupMenu.js`). An indicator's menu
-is therefore a continuation of the drawer rather than a competitor: it opens over
-the drawer and leaves it open. We hold our own grab with
-`Main.pushModal`/`popModal` and reimplement the click-outside and Escape handling
-that opting out cost us. The trade-off: an unrelated panel menu opening no longer
-closes the drawer, and `_onHoverChanged` covers that by closing on pointer-leave.
+# Return every icon to the panel.
+gsettings reset org.gnome.shell.extensions.traydrawer hidden-icons
+```
 
-**Panel slots are captured on scan, never during a layout pass.** Moving icons
-out of a box shifts the remaining ones down, so capturing mid-pass would record
-transient positions as homes and scramble the restore order. Capture happens in
-`scan()` and after a host `tray-pos` change.
+An icon is identified by the host's `uniqueId`: the StatusNotifierItem `Id`, or
+`legacy:<wm_class>:<pid>` for an XEmbed/X11 icon. Legacy ids contain the process
+id supplied by the host, so a restarted legacy application can receive a new
+identity. That is the host's naming scheme; Tray Drawer follows it rather than
+rewriting it. Entries for applications that are not running are ignored
+harmlessly.
 
-**Teardown order in `disable()` is load-bearing.** `store.restoreAll()` runs
-before `drawer.destroy()`, because destroying the menu while icons are still
-inside it destroys the host's widgets. `restoreAll()` deliberately emits no
-`changed` signal, or a `refresh()` would re-home icons into a row being torn
-down.
+## Troubleshooting
+
+### No chevron in the panel
+
+Tray Drawer stays inert until the host exposes at least one tray icon. Check the
+host and the journal:
+
+```sh
+gnome-extensions list --enabled | grep -E 'appindicator|tray-drawer'
+journalctl --user -b -o cat /usr/bin/gnome-shell | grep -i 'tray drawer'
+```
+
+- `Tray Drawer attached to N tray icon(s)` — working.
+- `AppIndicator host found, but it has not exposed any tray icons yet` — the host
+  is enabled, but no application has registered a tray item. Start or restart a
+  tray application.
+- `No AppIndicator host found, so Tray Drawer stays inert` — no supported host
+  was found during the first 15 seconds. Install and enable one, then log out and
+  back in.
+
+### The extension does not appear after installation
+
+GNOME Shell enumerates extension directories at startup. Log out and back in,
+then run `gnome-extensions info tray-drawer@local`. `Alt+F2` → `r` is not a
+reload command for extensions.
+
+### Changes do not take effect after updating
+
+GNOME Shell caches extension ES modules for the session. A full logout/login is
+required after replacing the files. Disabling and re-enabling the extension does
+not reload the module.
+
+### An icon is missing or an unexpected item is listed
+
+Only host-published `appindicator-*` roles with a real reparentable
+`button.container` are tracked. That covers StatusNotifierItem icons and legacy
+XEmbed icons. GNOME's own indicators, notifications, quick settings, the clock,
+and panel buttons from other extensions are outside that namespace and are never
+offered. An item the host is hiding, such as a passive system indicator, is not
+listed until the host shows it. Applications that do not register through either
+part of the host will not appear.
+
+### An icon returns to the panel after an update
+
+Log out and back in first. If the host re-registered the icon while the old
+module was running, the next reconciliation pass (at most ten seconds) should
+put it back. If it does not, check that the icon's `uniqueId` did not change;
+legacy ids include a PID.
+
+### Right-click does nothing on a legacy icon inside the drawer
+
+This is intentional. See [Legacy XEmbed icons](#legacy-xembed-icons). Move the
+icon back to the panel to use its native context menu.
+
+### Keyboard navigation
+
+The panel button is focusable, but <kbd>Enter</kbd> and <kbd>Space</kbd> do not
+open the drawer. Click the chevron to open it; <kbd>Esc</kbd> closes it.
+
+### Notification banners
+
+Opening an indicator menu from the drawer does not suppress notification
+banners, because GNOME cannot infer the owning panel box once the icon has been
+reparented. This is cosmetic and does not affect clicks or menus.
 
 ## Development
 
+### Project structure
+
+| Path | Purpose |
+| --- | --- |
+| `extension.js` | Extension entry point, enable/disable lifecycle, store–drawer wiring |
+| `iconStore.js` | Host discovery, reparenting, ordering, persistence and reconciliation |
+| `drawer.js` | Panel button, dropdown row, move list and open/close behaviour |
+| `stylesheet.css` | Theme-neutral styles for the drawer and its status icon |
+| `schemas/` | `hidden-icons` GSettings schema |
+| `tests/` | Real-module test suites, stubs and the fuzz drill |
+| `tools/` | Local checks, GNOME Shell API gate and release packaging |
+| `docs/` | Architecture notes and screenshot placeholders |
+| `.github/` | CI workflow, issue forms and pull-request template |
+
+The internal design and the host contract are documented in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read it before changing discovery,
+reparenting or teardown behaviour.
+
+### Tests
+
+The tests load the real production modules with only their `import` specifiers
+rewritten to stubs, so they exercise the shipped code. They cover the model and
+host integration, the drawer's open/close contract, the extension lifecycle and a
+randomised drill over thousands of operations.
+
 ```sh
-glib-compile-schemas --strict --dry-run schemas/
-
-for f in extension.js iconStore.js drawer.js; do
-  cp "$f" "/tmp/${f%.js}.mjs" && node --check "/tmp/${f%.js}.mjs"
-done
-
-eslint extension.js iconStore.js drawer.js
+./tests/run.sh
 ```
 
+### All local checks
+
+```sh
+./tools/check.sh
+```
+
+This compiles the schema in strict mode, validates `metadata.json`, checks
+JavaScript syntax with Node, runs ESLint (`no-undef` and `no-unused-vars`), checks
+Markdown links and fences, runs every test suite and, when GNOME Shell 50 is
+available, verifies the extension's API surface against the real Shell modules.
+
+The API gate alone:
+
+```sh
+./tools/check-api.sh
+```
+
+It extracts the relevant Shell JavaScript modules from the installed
+`libshell-*.so`, sets `GI_TYPELIB_PATH` and `LD_LIBRARY_PATH` for the real
+typelibs, and runs `tools/gisurface.js` against `extension.js`, `iconStore.js` and
+`drawer.js`. It exits with status 2 when GNOME Shell 50 is not available; that is
+a skip, not a test failure.
+
+### Packaging
+
+```sh
+./tools/package.sh
+```
+
+The script builds `dist/tray-drawer@local.shell-extension.zip` with only the
+runtime files, verifies the archive and its schema, and writes
+`dist/SHA256SUMS`. The ZIP deliberately excludes tests, tools, docs, caches and
+generated schema binaries. To publish, attach both files to a GitHub release; the
+repository itself is the source distribution.
+
+### CI
+
+`.github/workflows/ci.yml` runs `tools/check.sh` and `tools/package.sh` on pushes
+and pull requests, then uploads the built ZIP and checksum as a workflow
+artifact. The API-surface gate is skipped on runners that do not have GNOME
+Shell 50.
+
+## Limitations
+
+- **No drag and drop.** Moving an icon is a menu action. A drag gesture would race
+  the host's own press handling; see the architecture notes.
+- **Keyboard opening is not wired up.** The chevron is clickable and
+  <kbd>Esc</kbd> closes the drawer, but <kbd>Enter</kbd>/<kbd>Space</kbd> do not
+  open it.
+- **Legacy context menus only work in the panel.** This is an X11 stacking
+  limitation, not a style choice.
+- **No preferences window.** The only setting is `hidden-icons`.
+- **Host contract dependency.** The host must keep using the upstream
+  `appindicator-*` role and `button.container` contract. Both supported hosts do.
+- **Identity is the host's `uniqueId`.** Two applications reporting the same id
+  would collide, and a restarted legacy application may receive a new id because
+  the host includes the PID.
+- **Notification banners are not suppressed** for indicator menus opened from the
+  drawer. Cosmetic only.
+- **Only tray icons are in scope.** GNOME's indicators and panel buttons from
+  other extensions are never moved.
+- **X11 sessions are not separately verified.** The implementation targets GNOME
+  Shell 50 and the host's public actor contract; the live verification was on
+  Wayland.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. The short
+version: keep changes focused, add tests for behaviour changes, run
+`./tools/check.sh`, and update both the English and Persian documentation when
+user-facing text changes.
+
+## Documentation
+
+- [INSTALL.md](INSTALL.md) — detailed installation, update and removal
+- [CONTRIBUTING.md](CONTRIBUTING.md) — development and review workflow
+- [CHANGELOG.md](CHANGELOG.md) — user-visible changes
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — host contract and internals
+- [README.fa.md](README.fa.md) — Persian documentation

@@ -1,0 +1,97 @@
+name: Bug report
+description: Report a reproducible problem with Tray Drawer
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please test whether a full logout/login changes the
+        result before submitting: GNOME Shell 50 caches extension modules for the
+        session.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A concise description of the problem.
+      placeholder: The drawer opened, but...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest reliable sequence.
+      placeholder: |
+        1. Enable ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+
+  - type: input
+    id: shell
+    attributes:
+      label: GNOME Shell version and session
+      description: Output of `gnome-shell --version`, plus Wayland or X11.
+      placeholder: GNOME Shell 50.1, Wayland
+    validations:
+      required: true
+
+  - type: input
+    id: host
+    attributes:
+      label: Tray host
+      description: The enabled AppIndicator host UUID and version, if known.
+      placeholder: appindicatorsupport@rgcjonas.gmail.com
+    validations:
+      required: true
+
+  - type: input
+    id: extension-version
+    attributes:
+      label: Tray Drawer version
+      description: From `metadata.json` or `gnome-extensions info tray-drawer@local`.
+      placeholder: "2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant journal lines
+      description: Remove personal paths and application ids you do not want to publish.
+      render: shell
+      placeholder: |
+        journalctl --user -b -o cat /usr/bin/gnome-shell | grep -i 'tray drawer'
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+        - label: I tried a full logout/login and the problem remains.
+          required: true
+        - label: I removed private data from logs and screenshots.
+          required: true

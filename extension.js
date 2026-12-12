@@ -22,15 +22,22 @@ const INERT_REPORT_SECONDS = 15;
 
 export default class TrayDrawerExtension extends Extension {
     enable() {
+        // The shell calls enable() once per user action, but a second call
+        // must never leak a store or mount a second panel button.
+        if (this._store)
+            return;
+
         this._settings = this.getSettings();
         this._logger = this.getLogger();
 
         this._drawer = null;
         this._startupId = 0;
         this._inertReportId = 0;
+        this._storeId = 0;
 
         this._store = new IconStore(this._settings, this._logger);
-        this._store.connect('changed', this._onStoreChanged.bind(this));
+        this._storeId = this._store.connect('changed',
+            this._onStoreChanged.bind(this));
         this._store.start();
 
         // The host may still be registering items while the shell starts, and
@@ -39,7 +46,7 @@ export default class TrayDrawerExtension extends Extension {
         if (Main.layoutManager._startingUp) {
             this._startupId = Main.layoutManager.connect('startup-complete', () => {
                 this._startupId = 0;
-                this._store.scan();
+                this._store?.scan();
             });
         }
 
@@ -52,6 +59,13 @@ export default class TrayDrawerExtension extends Extension {
     }
 
     disable() {
+        // Safe on a double disable, and on a disable after a failed enable.
+        if (!this._store) {
+            this._settings = null;
+            this._logger = null;
+            return;
+        }
+
         if (this._startupId) {
             Main.layoutManager.disconnect(this._startupId);
             this._startupId = 0;
@@ -66,6 +80,11 @@ export default class TrayDrawerExtension extends Extension {
         // the menu down would destroy the host's icons.
         this._store?.restoreAll();
 
+        if (this._storeId) {
+            this._store.disconnect(this._storeId);
+            this._storeId = 0;
+        }
+
         this._drawer?.destroy();
         this._drawer = null;
 
@@ -77,10 +96,17 @@ export default class TrayDrawerExtension extends Extension {
     }
 
     _onStoreChanged() {
+        if (!this._store)
+            return;
+
         if (!this._drawer) {
             if (this._store.size === 0)
                 return;
             this._mountDrawer();
+        } else if (this._store.size === 0) {
+            // The last icon went away (all apps quit, or the host was disabled).
+            // Do not leave an empty drawer holding a modal grab.
+            this._drawer.close();
         }
         this._drawer.refresh(this._store);
     }
@@ -91,19 +117,29 @@ export default class TrayDrawerExtension extends Extension {
             this._store.setHidden(id, hidden);
         });
         this._drawer.refresh(this._store);
-
         this._logger.info(`Tray Drawer attached to ${this._store.size} tray icon(s)`);
     }
 
     _reportIfInert() {
-        if (this._drawer)
+        if (this._drawer || !this._store)
             return;
+
+        if (this._store.hostKnown) {
+            // The host is installed, it simply has nothing to show yet. That is
+            // normal at login before autostart apps register, so it is not a
+            // warning. The store attaches the moment an icon appears.
+            this._logger.info(
+                'AppIndicator host found, but it has not exposed any tray ' +
+                'icons yet. Tray Drawer will attach when one appears.');
+            return;
+        }
 
         this._logger.warn(
             `No AppIndicator host found, so Tray Drawer stays inert. ` +
             `Looked for "${ROLE_PREFIX}*" roles in Main.panel.statusArea ` +
-            '(and the org.kde.StatusNotifierWatcher bus name). Enable a tray ' +
-            'host such as ubuntu-appindicators@ubuntu.com, then enable Tray ' +
-            'Drawer; it will attach automatically.');
+            '(and the org.kde.StatusNotifierWatcher bus name). Install and ' +
+            'enable a tray host such as ubuntu-appindicators@ubuntu.com or ' +
+            'appindicatorsupport@rgcjonas.gmail.com, then enable Tray Drawer; ' +
+            'it will attach automatically.');
     }
 }
